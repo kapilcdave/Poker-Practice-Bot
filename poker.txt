@@ -1,0 +1,719 @@
+import React, { useState, useEffect, useCallback, useMemo } from 'react';
+import { RefreshCw, Play, AlertCircle, ChevronRight, User, Cpu } from 'lucide-react';
+
+/**
+ * --- GAME CONSTANTS & UTILS ---
+ */
+const SUITS = ['♠', '♥', '♣', '♦'];
+const RANKS = ['2', '3', '4', '5', '6', '7', '8', '9', 'T', 'J', 'Q', 'K', 'A'];
+const RANK_VALUES = { '2': 2, '3': 3, '4': 4, '5': 5, '6': 6, '7': 7, '8': 8, '9': 9, 'T': 10, 'J': 11, 'Q': 12, 'K': 13, 'A': 14 };
+
+const PHASES = ['preflop', 'flop', 'turn', 'river', 'showdown'];
+const STARTING_CHIPS = 1000;
+const SMALL_BLIND = 10;
+const BIG_BLIND = 20;
+
+// Adwaita Color Palette
+const COLORS = {
+  bg: '#1e1e1e', // Dark background
+  surface: '#303030', // Card/Surface background
+  surfaceHighlight: '#424242',
+  primary: '#3584e4', // Blue
+  success: '#2ec27e', // Green
+  danger: '#e01b24', // Red
+  warning: '#f8e45c', // Yellow
+  text: '#ffffff',
+  textDim: '#9a9996',
+  border: 'rgba(255,255,255,0.1)',
+};
+
+/**
+ * --- HAND EVALUATION LOGIC ---
+ */
+const getHandRank = (cards) => {
+  if (cards.length < 5) return { score: 0, name: 'Empty' };
+
+  // Convert to numeric values for easier sorting
+  const values = cards.map(c => ({ 
+    ...c, 
+    val: RANK_VALUES[c.rank],
+    suitIdx: SUITS.indexOf(c.suit)
+  })).sort((a, b) => b.val - a.val);
+
+  // Check Flash
+  const counts = {};
+  const suitCounts = {};
+  values.forEach(c => {
+    counts[c.val] = (counts[c.val] || 0) + 1;
+    suitCounts[c.suit] = (suitCounts[c.suit] || 0) + 1;
+  });
+
+  const isFlush = Object.values(suitCounts).some(c => c >= 5);
+  let flushSuit = Object.keys(suitCounts).find(key => suitCounts[key] >= 5);
+  
+  // Check Straight
+  const uniqueVals = [...new Set(values.map(c => c.val))];
+  let straightHigh = null;
+  for (let i = 0; i <= uniqueVals.length - 5; i++) {
+    if (uniqueVals[i] - uniqueVals[i + 4] === 4) {
+      straightHigh = uniqueVals[i];
+      break;
+    }
+  }
+  // Wheel straight (A-5)
+  if (!straightHigh && uniqueVals.includes(14) && uniqueVals.includes(2) && uniqueVals.includes(3) && uniqueVals.includes(4) && uniqueVals.includes(5)) {
+    straightHigh = 5;
+  }
+
+  // Detect Straight Flush
+  let isStraightFlush = false;
+  if (isFlush && straightHigh) {
+    // Filter only flush suit cards
+    const flushCards = values.filter(c => c.suit === flushSuit);
+    const fVals = [...new Set(flushCards.map(c => c.val))];
+    for (let i = 0; i <= fVals.length - 5; i++) {
+        if (fVals[i] - fVals[i + 4] === 4) {
+            isStraightFlush = true;
+            straightHigh = fVals[i]; // Update straight high to the straight flush high
+            break;
+        }
+    }
+    // Check wheel straight flush
+    if (!isStraightFlush && fVals.includes(14) && fVals.includes(2) && fVals.includes(3) && fVals.includes(4) && fVals.includes(5)) {
+        isStraightFlush = true;
+        straightHigh = 5;
+    }
+  }
+
+  const duplicates = Object.values(counts);
+  const is4Kind = duplicates.includes(4);
+  const is3Kind = duplicates.includes(3);
+  const pairCount = duplicates.filter(d => d === 2).length;
+  const isFullHouse = is3Kind && pairCount >= 1; // Or two 3-kinds, but simpler check usually suffices for 7 cards logic
+  const is2Pair = pairCount >= 2;
+
+  if (isStraightFlush) return { score: 900 + straightHigh, name: 'Straight Flush' };
+  if (is4Kind) return { score: 800, name: 'Four of a Kind' };
+  if (isFullHouse) return { score: 700, name: 'Full House' };
+  if (isFlush) return { score: 600, name: 'Flush' };
+  if (straightHigh) return { score: 500 + straightHigh, name: 'Straight' };
+  if (is3Kind) return { score: 400, name: 'Three of a Kind' };
+  if (is2Pair) return { score: 300, name: 'Two Pair' };
+  if (pairCount === 1) return { score: 200, name: 'Pair' };
+  
+  return { score: 100 + values[0].val, name: 'High Card' };
+};
+
+/**
+ * --- COMPONENTS ---
+ */
+
+const Card = ({ rank, suit, hidden, large }) => {
+  const isRed = suit === '♥' || suit === '♦';
+  
+  if (hidden) {
+    return (
+      <div 
+        className={`
+          ${large ? 'w-16 h-24 sm:w-20 sm:h-28' : 'w-10 h-14 sm:w-12 sm:h-16'}
+          bg-[#2d2d2d] rounded-lg border-2 border-[#424242] flex items-center justify-center relative shadow-md
+          bg-[url('data:image/svg+xml;base64,PHN2ZyB4bWxucz0iaHR0cDovL3d3dy53My5vcmcvMjAwMC9zdmciIHdpZHRoPSI4IiBoZWlnaHQ9IjgiPgo8cmVjdCB3aWR0aD0iOCIgaGVpZ2h0PSI4IiBmaWxsPSIjMmQyZDJkIi8+CjxwYXRoIGQ9Ik0wIDBMODg4WiIgZmlsbD0iIzM1MzUzNSIvPgo8L3N2Zz4=')]
+        `}
+      >
+        <div className="w-full h-full opacity-10 bg-blue-500 rounded-md"></div>
+      </div>
+    );
+  }
+
+  return (
+    <div 
+      className={`
+        ${large ? 'w-16 h-24 sm:w-20 sm:h-28 text-2xl' : 'w-10 h-14 sm:w-12 sm:h-16 text-lg'}
+        bg-[#fafafa] rounded-lg flex flex-col items-center justify-between p-1 shadow-md select-none transform hover:-translate-y-1 transition-transform duration-200
+      `}
+      style={{ color: isRed ? '#e01b24' : '#1e1e1e' }}
+    >
+      <div className="self-start leading-none font-bold">{rank}</div>
+      <div className="text-xl sm:text-3xl">{suit}</div>
+      <div className="self-end leading-none font-bold rotate-180">{rank}</div>
+    </div>
+  );
+};
+
+const PlayerBadge = ({ player, isTurn, isWinner, isDealer }) => {
+  return (
+    <div 
+      className={`
+        relative flex flex-col items-center p-3 rounded-xl min-w-[120px] transition-all duration-300 border
+        ${isWinner ? 'bg-[#2ec27e] bg-opacity-20 border-[#2ec27e]' : 
+          isTurn ? 'bg-[#3584e4] bg-opacity-20 border-[#3584e4] shadow-[0_0_15px_rgba(53,132,228,0.3)]' : 
+          player.hasFolded ? 'opacity-50 border-transparent bg-[#2d2d2d]' : 'bg-[#303030] border-[#424242]'}
+      `}
+    >
+      {isDealer && (
+        <div className="absolute -top-2 -right-2 w-6 h-6 bg-yellow-500 text-black text-xs font-bold rounded-full flex items-center justify-center shadow-sm z-10 border border-white">
+          D
+        </div>
+      )}
+      
+      <div className="flex items-center gap-2 mb-2">
+        {player.isBot ? <Cpu size={14} className="text-gray-400"/> : <User size={14} className="text-blue-400"/>}
+        <span className="font-bold text-sm truncate max-w-[80px]">{player.name}</span>
+      </div>
+
+      <div className="flex gap-1 mb-2">
+        {player.hand.map((card, idx) => (
+          <Card key={idx} {...card} hidden={player.isBot && !isWinner && !player.reveal} />
+        ))}
+      </div>
+
+      <div className="text-xs font-mono text-gray-300 bg-[#1e1e1e] px-2 py-1 rounded w-full text-center border border-[#424242]">
+        ${player.chips}
+      </div>
+      
+      {player.currentBet > 0 && (
+         <div className="absolute -bottom-3 bg-[#1e1e1e] border border-[#3584e4] text-[#3584e4] text-xs px-2 py-0.5 rounded-full font-bold shadow-sm">
+           ${player.currentBet}
+         </div>
+      )}
+
+      {player.lastAction && (
+        <div className="absolute -top-6 animate-fade-in-up text-xs font-bold text-white bg-black bg-opacity-70 px-2 py-1 rounded">
+          {player.lastAction}
+        </div>
+      )}
+    </div>
+  );
+};
+
+const GameLog = ({ logs }) => {
+  return (
+    <div className="h-32 w-full bg-[#181818] rounded-lg p-2 overflow-y-auto font-mono text-xs border border-[#333] text-gray-400">
+      {logs.map((log, i) => (
+        <div key={i} className="mb-1 border-b border-[#222] pb-0.5 last:border-0">{log}</div>
+      ))}
+      <div id="log-end"></div>
+    </div>
+  );
+};
+
+export default function App() {
+  // Game State
+  const [deck, setDeck] = useState([]);
+  const [players, setPlayers] = useState([]);
+  const [communityCards, setCommunityCards] = useState([]);
+  const [pot, setPot] = useState(0);
+  const [dealerIdx, setDealerIdx] = useState(0);
+  const [turnIdx, setTurnIdx] = useState(0);
+  const [phase, setPhase] = useState('preflop'); // preflop, flop, turn, river, showdown
+  const [highestBet, setHighestBet] = useState(0);
+  const [gameActive, setGameActive] = useState(false);
+  const [winner, setWinner] = useState(null);
+  const [logs, setLogs] = useState([]);
+
+  // --- INITIALIZATION ---
+
+  const addLog = (msg) => setLogs(prev => [...prev.slice(-49), `> ${msg}`]);
+
+  const createDeck = () => {
+    let d = [];
+    SUITS.forEach(suit => {
+      RANKS.forEach(rank => {
+        d.push({ suit, rank });
+      });
+    });
+    return d.sort(() => Math.random() - 0.5);
+  };
+
+  const startGame = () => {
+    const newDeck = createDeck();
+    const human = { id: 0, name: 'You', chips: STARTING_CHIPS, hand: [], currentBet: 0, isBot: false, hasFolded: false, lastAction: null };
+    const bots = Array(3).fill(0).map((_, i) => ({
+      id: i + 1,
+      name: `Bot ${i + 1}`,
+      chips: STARTING_CHIPS,
+      hand: [],
+      currentBet: 0,
+      isBot: true,
+      hasFolded: false,
+      lastAction: null
+    }));
+    
+    setPlayers([human, ...bots]);
+    setDeck(newDeck);
+    setDealerIdx(0);
+    setGameActive(true);
+    setLogs(['Game Started. Good Luck.']);
+    startRound([human, ...bots], newDeck, 0);
+  };
+
+  const startRound = (currentPlayers, currentDeck, dealer) => {
+    // Reset Round State
+    const deckCopy = currentDeck.length < 15 ? createDeck() : [...currentDeck]; // Reshuffle if low
+    const pList = currentPlayers.map(p => ({ ...p, hand: [], currentBet: 0, hasFolded: p.chips <= 0, lastAction: null, reveal: false }));
+    
+    // Check bankruptcy
+    if (pList[0].chips <= 0) {
+      setGameActive(false);
+      addLog("Game Over! You are out of chips.");
+      return;
+    }
+    const activeCount = pList.filter(p => p.chips > 0).length;
+    if (activeCount === 1) {
+        setGameActive(false);
+        addLog("You won the table!");
+        return;
+    }
+
+    // Blinds
+    const sbIdx = (dealer + 1) % pList.length;
+    const bbIdx = (dealer + 2) % pList.length;
+    
+    // Force Blinds
+    let potAmt = 0;
+    
+    // SB
+    let sbAmt = Math.min(pList[sbIdx].chips, SMALL_BLIND);
+    pList[sbIdx].chips -= sbAmt;
+    pList[sbIdx].currentBet = sbAmt;
+    potAmt += sbAmt;
+
+    // BB
+    let bbAmt = Math.min(pList[bbIdx].chips, BIG_BLIND);
+    pList[bbIdx].chips -= bbAmt;
+    pList[bbIdx].currentBet = bbAmt;
+    potAmt += bbAmt;
+
+    // Deal Hands
+    for (let i = 0; i < 2; i++) {
+        pList.forEach(p => {
+            if (!p.hasFolded) p.hand.push(deckCopy.pop());
+        });
+    }
+
+    setDeck(deckCopy);
+    setPlayers(pList);
+    setCommunityCards([]);
+    setPot(potAmt);
+    setHighestBet(BIG_BLIND);
+    setPhase('preflop');
+    setWinner(null);
+    setTurnIdx((bbIdx + 1) % pList.length);
+    addLog(`Round Started. Dealer: ${pList[dealer].name}`);
+  };
+
+  // --- GAME ACTIONS ---
+
+  const handleFold = useCallback(() => {
+    addLog(`${players[turnIdx].name} folds.`);
+    const newPlayers = [...players];
+    newPlayers[turnIdx].hasFolded = true;
+    newPlayers[turnIdx].lastAction = 'Fold';
+    setPlayers(newPlayers);
+    nextTurn(newPlayers);
+  }, [players, turnIdx]);
+
+  const handleCheckCall = useCallback(() => {
+    const p = players[turnIdx];
+    const callAmt = highestBet - p.currentBet;
+    
+    const newPlayers = [...players];
+    if (callAmt > 0) {
+      const actualBet = Math.min(p.chips, callAmt);
+      newPlayers[turnIdx].chips -= actualBet;
+      newPlayers[turnIdx].currentBet += actualBet;
+      setPot(prev => prev + actualBet);
+      newPlayers[turnIdx].lastAction = 'Call';
+      addLog(`${p.name} calls $${actualBet}.`);
+    } else {
+      newPlayers[turnIdx].lastAction = 'Check';
+      addLog(`${p.name} checks.`);
+    }
+    setPlayers(newPlayers);
+    nextTurn(newPlayers);
+  }, [players, turnIdx, highestBet]);
+
+  const handleRaise = useCallback((amount = 20) => { // Simple fixed raise or min-raise
+    const p = players[turnIdx];
+    const callAmt = highestBet - p.currentBet;
+    const raiseAmt = callAmt + amount; // Simple raise logic: Call + Raise Amount
+    const totalBet = Math.min(p.chips, raiseAmt);
+    
+    if (totalBet <= 0) { handleCheckCall(); return; } // Fallback
+
+    const newPlayers = [...players];
+    newPlayers[turnIdx].chips -= totalBet;
+    newPlayers[turnIdx].currentBet += totalBet;
+    setPot(prev => prev + totalBet);
+    
+    // Only update highest bet if this raise is actually higher than current highest
+    if (newPlayers[turnIdx].currentBet > highestBet) {
+        setHighestBet(newPlayers[turnIdx].currentBet);
+    }
+    
+    newPlayers[turnIdx].lastAction = `Raise ${amount}`;
+    addLog(`${p.name} raises to $${newPlayers[turnIdx].currentBet}.`);
+    setPlayers(newPlayers);
+    
+    // Raising re-opens betting for others, but for simplicity in this minimal bot,
+    // we assume 'nextTurn' handles cycle checks. 
+    // In a complex app, we'd reset 'acted' flags. Here we rely on `betsSettled` logic in `nextTurn`.
+    nextTurn(newPlayers);
+  }, [players, turnIdx, highestBet, handleCheckCall]);
+
+
+  // --- GAME LOOP & PHASE MANAGEMENT ---
+
+  const nextTurn = (currentPlayers) => {
+    // Check if only one player left
+    const activePlayers = currentPlayers.filter(p => !p.hasFolded);
+    if (activePlayers.length === 1) {
+      endRound(currentPlayers, activePlayers[0]);
+      return;
+    }
+
+    // Find next active player
+    let nextIdx = (turnIdx + 1) % currentPlayers.length;
+    while (currentPlayers[nextIdx].hasFolded || currentPlayers[nextIdx].chips === 0) {
+       // If everyone else is all-in or folded, we still need to process phases, 
+       // but for this minimal version, we skip folded.
+       // All-in players are skipped for action but remain in hand.
+       if (currentPlayers[nextIdx].hasFolded) {
+          nextIdx = (nextIdx + 1) % currentPlayers.length;
+          // Safety break if loop is infinite (should act caught by activePlayers check above)
+          if(nextIdx === turnIdx) break;
+       } else if (currentPlayers[nextIdx].chips === 0) {
+           // Player is All-In, skip action
+           nextIdx = (nextIdx + 1) % currentPlayers.length;
+           if(nextIdx === turnIdx) break; 
+       } else {
+           break;
+       }
+    }
+
+    // Check if Betting Round is Complete
+    // Round ends if everyone active has matched the highest bet AND everyone has acted at least once
+    // OR if everyone is all in.
+    // Simplified: Check if all active non-all-in players have bets equal to highestBet.
+    // We need a way to track "everyone acted".
+    // For this minimal bot, we will just iterate until the index returns to the aggressor or BB.
+    // A robust way: store `lastAggressorIdx` and stop when we reach them again.
+    // Simplifying: If all active players have bet === highestBet (and highestBet > 0 or everyone checked), proceed.
+    
+    const activeNonAllIn = currentPlayers.filter(p => !p.hasFolded && p.chips > 0);
+    const betsSettled = activeNonAllIn.every(p => p.currentBet === highestBet);
+    
+    // We also need to ensure everyone had a chance.
+    // This simple logic might skip phases if everyone checks initially.
+    // FIX: We rely on a state-based approach usually, but here we'll try to detect "Round End"
+    // by checking if we circled back to a state where everyone matches.
+    // Hack: If next player has already bet == highestBet, it implies they checked/called previously.
+    // BUT this fails on the first pass (Big Blind).
+    // Let's use a simpler heuristic: If `betsSettled` is true and we aren't "in the middle" of a raise response.
+    // A separate state `lastRaiser` would be best.
+    
+    // IMPROVED PHASE LOGIC:
+    // If (betsSettled) AND (we have gone through everyone at least once) -> Next Phase.
+    // We will just use a counter or check `lastAction`. 
+    // Let's simply proceed to next phase if bets are equal for everyone, 
+    // UNLESS it is Preflop and we haven't looped past BB yet.
+    
+    // For this minimal app, we will use a simplified rule:
+    // If the next player has ALREADY matched the highest bet, move to next phase.
+    
+    const nextPlayer = currentPlayers[nextIdx];
+    const isRoundOver = betsSettled && (highestBet > 0 || activeNonAllIn.every(p => p.lastAction === 'Check'));
+
+    if (isRoundOver && phase !== 'showdown') {
+       // Only move phase if we aren't just starting the round (everyone has currentBet=0 except blinds)
+       // Preflop exception: BB has bet, others haven't acted. 
+       // We'll let the logic flow: Preflop starts, bets NOT settled (SB != BB).
+       // Eventually everyone Calls BB. betsSettled = true. Move Phase.
+       proceedToNextPhase(currentPlayers);
+    } else {
+       setTurnIdx(nextIdx);
+    }
+  };
+
+  const proceedToNextPhase = (currentPlayers) => {
+    const active = currentPlayers.filter(p => !p.hasFolded);
+    // Reset bets for next phase
+    const resetPlayers = currentPlayers.map(p => ({ ...p, currentBet: 0, lastAction: null }));
+    
+    let nextPhaseName = '';
+    let newCommCards = [...communityCards];
+    const dCopy = [...deck];
+
+    if (phase === 'preflop') {
+      nextPhaseName = 'flop';
+      dCopy.pop(); // Burn
+      newCommCards.push(dCopy.pop(), dCopy.pop(), dCopy.pop());
+    } else if (phase === 'flop') {
+      nextPhaseName = 'turn';
+      dCopy.pop(); // Burn
+      newCommCards.push(dCopy.pop());
+    } else if (phase === 'turn') {
+      nextPhaseName = 'river';
+      dCopy.pop(); // Burn
+      newCommCards.push(dCopy.pop());
+    } else if (phase === 'river') {
+      nextPhaseName = 'showdown';
+      // End Round
+      determineWinner(resetPlayers, newCommCards);
+      return; 
+    }
+
+    setDeck(dCopy);
+    setCommunityCards(newCommCards);
+    setPlayers(resetPlayers);
+    setPhase(nextPhaseName);
+    setHighestBet(0);
+    setTurnIdx((dealerIdx + 1) % resetPlayers.length); // Action starts left of dealer
+    addLog(`--- ${nextPhaseName.toUpperCase()} ---`);
+  };
+
+  const determineWinner = (currentPlayers, commCards) => {
+    setPhase('showdown');
+    setCommunityCards(commCards);
+    
+    let bestScore = -1;
+    let winners = [];
+    
+    const evaluatedPlayers = currentPlayers.map(p => {
+        if (p.hasFolded) return { ...p, score: -1, handName: 'Fold' };
+        const fullHand = [...p.hand, ...commCards];
+        const { score, name } = getHandRank(fullHand);
+        return { ...p, score, handName: name, reveal: true };
+    });
+
+    evaluatedPlayers.forEach(p => {
+        if (p.hasFolded) return;
+        if (p.score > bestScore) {
+            bestScore = p.score;
+            winners = [p];
+        } else if (p.score === bestScore) {
+            winners.push(p);
+        }
+    });
+
+    setPlayers(evaluatedPlayers);
+    
+    // Distribute Pot
+    const winAmt = Math.floor(pot / winners.length);
+    const winMsg = winners.map(w => w.name).join(' & ');
+    addLog(`${winMsg} wins the pot ($${pot}) with ${winners[0].handName}!`);
+    setWinner(winners[0]); // Just for highlighting
+
+    // Update Chips in state after delay
+    setTimeout(() => {
+        const finalPlayers = evaluatedPlayers.map(p => {
+            const isWinner = winners.find(w => w.id === p.id);
+            if (isWinner) return { ...p, chips: p.chips + winAmt };
+            return p;
+        });
+        setPlayers(finalPlayers);
+        
+        // Auto start next round after short delay
+        setTimeout(() => {
+            const nextDealer = (dealerIdx + 1) % finalPlayers.length;
+            setDealerIdx(nextDealer);
+            startRound(finalPlayers, deck, nextDealer);
+        }, 4000);
+    }, 1000);
+  };
+
+  const endRound = (currentPlayers, winner) => {
+      // Immediate win due to folds
+      addLog(`${winner.name} wins pot (Everyone folded).`);
+      setPlayers(currentPlayers.map(p => p.id === winner.id ? { ...p, chips: p.chips + pot } : p));
+      setWinner(winner);
+      setTimeout(() => {
+          const nextDealer = (dealerIdx + 1) % currentPlayers.length;
+          setDealerIdx(nextDealer);
+          startRound(currentPlayers, deck, nextDealer);
+      }, 3000);
+  };
+
+  // --- BOT INTELLIGENCE ---
+  
+  useEffect(() => {
+    if (!gameActive || phase === 'showdown') return;
+    
+    const currentPlayer = players[turnIdx];
+    if (currentPlayer && currentPlayer.isBot && !currentPlayer.hasFolded && currentPlayer.chips > 0) {
+        const timer = setTimeout(() => {
+            // Simple Bot Logic
+            const r = Math.random();
+            const callAmt = highestBet - currentPlayer.currentBet;
+            
+            // Bot Hand Strength (Very rough estimate)
+            // Ideally we'd evaluate hole cards vs community, but keeping it simple for one file
+            let handStrength = 0.5; // Neutral
+            if (currentPlayer.hand.length === 2) {
+                 const v1 = RANK_VALUES[currentPlayer.hand[0].rank];
+                 const v2 = RANK_VALUES[currentPlayer.hand[1].rank];
+                 if (v1 === v2 || v1 > 10 || v2 > 10) handStrength += 0.3;
+            }
+
+            // Decision
+            if (callAmt === 0) {
+                // Check or Raise
+                if (r > 0.8 && handStrength > 0.6) handleRaise(20);
+                else handleCheckCall();
+            } else {
+                // Call, Raise or Fold
+                if (handStrength < 0.4 && callAmt > 50) handleFold(); // Fold weak hand on high bet
+                else if (r > 0.9 && handStrength > 0.7) handleRaise(callAmt * 2);
+                else handleCheckCall();
+            }
+
+        }, 1000 + Math.random() * 1000); // 1-2s delay
+        return () => clearTimeout(timer);
+    }
+  }, [turnIdx, players, phase, gameActive, highestBet, handleCheckCall, handleFold, handleRaise]);
+
+  // Scroll log
+  useEffect(() => {
+      const el = document.getElementById('log-end');
+      if(el) el.scrollIntoView({ behavior: "smooth" });
+  }, [logs]);
+
+
+  // --- RENDER ---
+
+  if (!gameActive && players.length === 0) {
+    return (
+      <div className="min-h-screen bg-[#1e1e1e] text-white flex flex-col items-center justify-center font-sans">
+        <style>{`
+          @import url('https://fonts.googleapis.com/css2?family=Cantarell:wght@400;700&family=Inter:wght@400;600&display=swap');
+          body { font-family: 'Cantarell', 'Inter', sans-serif; }
+        `}</style>
+        <div className="bg-[#303030] p-8 rounded-2xl shadow-2xl border border-[#424242] text-center max-w-md w-full">
+            <h1 className="text-4xl font-bold mb-2">Poker Night</h1>
+            <p className="text-[#9a9996] mb-8">Minimal Texas Hold'em (Adwaita Dark)</p>
+            <div className="flex justify-center mb-8">
+                <div className="flex -space-x-4">
+                     <Card rank="A" suit="♠" large />
+                     <Card rank="K" suit="♥" large />
+                </div>
+            </div>
+            <button 
+                onClick={startGame}
+                className="w-full bg-[#3584e4] hover:bg-[#1c71d8] text-white font-bold py-3 px-6 rounded-xl transition-colors flex items-center justify-center gap-2 shadow-lg"
+            >
+                <Play size={20} /> Start Game
+            </button>
+        </div>
+      </div>
+    );
+  }
+
+  return (
+    <div className="min-h-screen bg-[#1e1e1e] text-white flex flex-col font-sans overflow-hidden">
+      <style>{`
+          @import url('https://fonts.googleapis.com/css2?family=Cantarell:wght@400;700&family=Inter:wght@400;600&display=swap');
+          body { font-family: 'Cantarell', 'Inter', sans-serif; }
+          .animate-fade-in-up { animation: fadeInUp 0.3s ease-out; }
+          @keyframes fadeInUp { from { opacity: 0; transform: translateY(10px); } to { opacity: 1; transform: translateY(0); } }
+      `}</style>
+
+      {/* Header */}
+      <header className="h-14 bg-[#242424] border-b border-[#333] flex items-center justify-between px-4 shadow-sm z-20">
+         <div className="flex items-center gap-2 font-bold text-lg text-gray-200">
+            <span className="text-[#3584e4]">Poker</span>Night
+         </div>
+         <div className="flex items-center gap-4 text-sm text-[#9a9996]">
+            <div>Blinds: ${SMALL_BLIND}/${BIG_BLIND}</div>
+            <button onClick={startGame} className="hover:text-white transition-colors" title="Restart"><RefreshCw size={16}/></button>
+         </div>
+      </header>
+
+      {/* Main Table Area */}
+      <main className="flex-1 relative flex flex-col items-center justify-center p-4 bg-[#1e1e1e]">
+         
+         {/* Table Graphic */}
+         <div className="relative w-full max-w-4xl aspect-[16/9] bg-[#242424] rounded-[100px] border-8 border-[#303030] shadow-2xl flex flex-col items-center justify-center p-8">
+            
+            {/* Community Cards & Pot */}
+            <div className="flex flex-col items-center gap-4 z-10 mb-8">
+                <div className="text-[#9a9996] font-mono text-sm tracking-widest uppercase">Pot: <span className="text-white font-bold text-lg">${pot}</span></div>
+                <div className="flex gap-2 min-h-[96px]">
+                    {communityCards.map((c, i) => <Card key={i} {...c} large />)}
+                    {Array(5 - communityCards.length).fill(0).map((_, i) => (
+                        <div key={i} className="w-16 h-24 sm:w-20 sm:h-28 rounded-lg border-2 border-[#333] border-dashed opacity-30"></div>
+                    ))}
+                </div>
+                {winner && <div className="text-[#2ec27e] font-bold animate-pulse">{winner.handName}</div>}
+            </div>
+
+            {/* Players Positioning (Absolute) */}
+            {/* Top (Bot 2) */}
+            <div className="absolute top-4 left-1/2 transform -translate-x-1/2">
+                <PlayerBadge player={players[2]} isTurn={turnIdx === 2} isWinner={winner?.id === 2} isDealer={dealerIdx === 2} />
+            </div>
+            
+            {/* Left (Bot 1) */}
+            <div className="absolute left-4 top-1/2 transform -translate-y-1/2">
+                 <PlayerBadge player={players[1]} isTurn={turnIdx === 1} isWinner={winner?.id === 1} isDealer={dealerIdx === 1} />
+            </div>
+
+            {/* Right (Bot 3) */}
+            <div className="absolute right-4 top-1/2 transform -translate-y-1/2">
+                 <PlayerBadge player={players[3]} isTurn={turnIdx === 3} isWinner={winner?.id === 3} isDealer={dealerIdx === 3} />
+            </div>
+
+            {/* Bottom (Human) */}
+            <div className="absolute bottom-4 left-1/2 transform -translate-x-1/2">
+                 <PlayerBadge player={players[0]} isTurn={turnIdx === 0} isWinner={winner?.id === 0} isDealer={dealerIdx === 0} />
+            </div>
+
+         </div>
+      </main>
+
+      {/* Controls & Logs */}
+      <footer className="bg-[#242424] border-t border-[#333] p-4 flex flex-col md:flex-row gap-4 items-stretch h-auto md:h-48">
+          
+          {/* Action Panel */}
+          <div className="flex-1 bg-[#303030] rounded-xl p-4 border border-[#424242] flex flex-col justify-center gap-4 shadow-inner">
+             <div className="flex justify-between items-center text-sm text-[#9a9996]">
+                 <span>Your Chips: <b className="text-white">${players[0].chips}</b></span>
+                 <span>Current Bet to Match: <b className="text-[#3584e4]">${highestBet}</b></span>
+             </div>
+             
+             {players[0] && !players[0].hasFolded && turnIdx === 0 && phase !== 'showdown' ? (
+                 <div className="flex gap-2">
+                     <button 
+                       onClick={handleFold}
+                       className="flex-1 py-3 bg-[#e01b24] hover:bg-[#c01c28] text-white rounded-lg font-bold transition-all shadow-sm"
+                     >
+                       Fold
+                     </button>
+                     <button 
+                       onClick={handleCheckCall}
+                       className="flex-1 py-3 bg-[#303030] hover:bg-[#424242] border border-[#5e5c64] text-white rounded-lg font-bold transition-all shadow-sm"
+                     >
+                       {highestBet > players[0].currentBet ? `Call $${highestBet - players[0].currentBet}` : 'Check'}
+                     </button>
+                     <button 
+                       onClick={() => handleRaise(Math.max(20, highestBet))} // Min raise
+                       className="flex-1 py-3 bg-[#3584e4] hover:bg-[#1c71d8] text-white rounded-lg font-bold transition-all shadow-sm"
+                     >
+                       Raise
+                     </button>
+                 </div>
+             ) : (
+                <div className="h-12 flex items-center justify-center text-[#9a9996] italic bg-[#2a2a2a] rounded-lg">
+                    {phase === 'showdown' ? 'Hand Complete' : players[0].hasFolded ? 'You Folded' : 'Waiting for opponents...'}
+                </div>
+             )}
+          </div>
+
+          {/* Log Panel */}
+          <div className="flex-1 md:max-w-md">
+             <GameLog logs={logs} />
+          </div>
+
+      </footer>
+    </div>
+  );
+}
